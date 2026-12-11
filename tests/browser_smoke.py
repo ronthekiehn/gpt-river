@@ -14,11 +14,11 @@ from werkzeug.serving import make_server
 
 from app import create_app
 
-PAGES = "https://ronthekiehn.github.io/gpt-river/"
+PAGES_URLS = ("https://gptriver.ronkiehn.dev/", "https://ronthekiehn.github.io/gpt-river/")
 HTML = Path("index.html").read_text()
 
 
-def smoke():
+def smoke(pages_url):
     with TemporaryDirectory() as tmp:
         app = create_app(Path(tmp) / "river.json", lambda _context: "The water ran slowly.")
         server = make_server("127.0.0.1", 0, app)
@@ -29,13 +29,14 @@ def smoke():
         try:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(
-                    executable_path=os.environ.get("CHROMIUM", "/usr/bin/chromium")
+                    executable_path=os.environ.get("CHROMIUM", "/usr/bin/chromium"),
+                    args=["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"],
                 )
                 page = browser.new_page()
 
                 def route(request_route):
                     url = request_route.request.url
-                    if url == PAGES:
+                    if url == pages_url:
                         request_route.fulfill(content_type="text/html", body=HTML)
                     elif url.startswith(preview_api + "/"):
                         response = request_route.fetch(url=api + url[len(preview_api):])
@@ -44,7 +45,7 @@ def smoke():
                         request_route.abort()
 
                 page.route("**/*", route)
-                page.goto(PAGES)
+                page.goto(pages_url)
                 assert "currently down" in page.locator("#static-content").inner_text()
                 assert page.locator('a[href="https://ronkiehn.dev"]').is_visible()
                 assert not page.locator("#watch-river").is_visible()
@@ -52,7 +53,7 @@ def smoke():
                 page.unroute("**/*", route)
 
                 def live_route(request_route):
-                    if request_route.request.url == PAGES:
+                    if request_route.request.url == pages_url:
                         request_route.fulfill(content_type="text/html", body=HTML.replace(
                             "const API_BASE = '';", f"const API_BASE = '{preview_api}';"
                         ))
@@ -76,5 +77,6 @@ def smoke():
 
 
 if __name__ == "__main__":
-    smoke()
-    print("Pages fallback, portfolio link, cross-origin requests and highlighted insertion passed")
+    for pages_url in PAGES_URLS:
+        smoke(pages_url)
+        print(f"{pages_url} fallback, portfolio link, CORS and highlighted insertion passed")

@@ -16,6 +16,7 @@ REVISION = "607a30d783dfa663caf39e06633721c8d4cfcd7e"
 INTERVAL = 6
 QUEUE_LIMIT = 8
 DAILY_LIMIT = 600
+PAGES_ORIGINS = frozenset({"https://gptriver.ronkiehn.dev", "https://ronthekiehn.github.io"})
 
 
 class GPT2:
@@ -53,7 +54,6 @@ def create_app(path, generate=None, commit=None, clock=time.time):
     path = Path(path)
     generate = GPT2() if generate is None else generate
     lock = Lock()
-    pages_origin = "https://ronthekiehn.github.io"
     api_routes = {"/text", "/advance", "/contribute"}
 
     def load():
@@ -80,9 +80,8 @@ def create_app(path, generate=None, commit=None, clock=time.time):
     @app.before_request
     def reject_other_origins():
         origin = request.headers.get("Origin")
-        if request.path in api_routes and origin and origin not in {
-            pages_origin, request.host_url.rstrip("/")
-        }:
+        if (request.path in api_routes and origin and origin not in PAGES_ORIGINS
+                and origin != request.host_url.rstrip("/")):
             return jsonify(message="Origin not allowed"), 403
 
     @app.after_request
@@ -90,8 +89,9 @@ def create_app(path, generate=None, commit=None, clock=time.time):
         if request.path in api_routes:
             response.headers["Cache-Control"] = "no-store"
             response.vary.add("Origin")
-            if request.headers.get("Origin") == pages_origin:
-                response.headers["Access-Control-Allow-Origin"] = pages_origin
+            origin = request.headers.get("Origin")
+            if origin in PAGES_ORIGINS:
+                response.headers["Access-Control-Allow-Origin"] = origin
                 response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
                 response.headers["Access-Control-Allow-Headers"] = "Content-Type"
         return response

@@ -19,17 +19,49 @@ class RiverTests(unittest.TestCase):
     def worker(self):
         return create_app(self.path, self.model, self.commit, lambda: self.now).test_client()
 
-    def test_page_read_and_preflight_do_not_generate(self):
-        origin = {"Origin": "https://ronthekiehn.github.io"}
+    def test_page_read_does_not_generate(self):
         self.assertIn(b"https://ronkiehn.dev", self.client.get("/").data)
-        response = self.client.options("/advance", headers=origin)
-        self.assertEqual(response.headers["Access-Control-Allow-Origin"], origin["Origin"])
-        self.assertEqual(self.client.get("/text", headers=origin).json["sequence"], 0)
-        self.assertEqual(self.client.post("/advance", json={}, headers={
-            "Origin": "https://other.test"
-        }).status_code, 403)
+        self.assertEqual(self.client.get("/text").json["sequence"], 0)
         self.model.assert_not_called()
         self.commit.assert_not_called()
+
+    def test_contribution_cors(self):
+        for origin, allowed in (
+            ("https://gptriver.ronkiehn.dev", True),
+            ("https://ronthekiehn.github.io", True),
+            ("https://other.test", False),
+            ("https://gptriver.ronkiehn.dev.other.test", False),
+            ("null", False),
+        ):
+            with self.subTest(origin=origin):
+                headers = {"Origin": origin}
+                before = self.commit.call_count
+                preflight = self.client.options("/contribute", headers={
+                    **headers,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                })
+                self.assertEqual(self.commit.call_count, before)
+                post = self.client.post("/contribute", json={"word": "pebble"}, headers=headers)
+                for response in (preflight, post):
+                    self.assertEqual(response.status_code, 200 if allowed else 403)
+                    self.assertEqual(response.headers.get("Access-Control-Allow-Origin"),
+                                     origin if allowed else None)
+                    self.assertIn("Origin", response.vary)
+                if allowed:
+                    self.assertIn("POST", preflight.headers["Access-Control-Allow-Methods"])
+                    self.assertEqual(preflight.headers["Access-Control-Allow-Headers"], "Content-Type")
+                    self.assertTrue(post.json["success"])
+                    self.now += 4
+                self.assertEqual(self.commit.call_count, before + int(allowed))
+        self.model.assert_not_called()
+
+    def test_same_origin_still_works_without_cors(self):
+        response = self.client.post("/contribute", json={"word": "pebble"},
+                                    headers={"Origin": "http://localhost"})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+        self.model.assert_not_called()
 
     def test_pending_words_and_sequence_survive_worker_replacement(self):
         self.assertEqual(self.client.post("/contribute", json={"word": "pebble"}).status_code, 200)
