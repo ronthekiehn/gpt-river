@@ -1,262 +1,176 @@
-from flask import Flask, render_template, jsonify, request, abort
-from transformers import GPT2LMHeadModel, GPT2Tokenizer
-import threading
-import time
+"""Request-driven GPT-2 river. Only POST /advance runs inference."""
+import json
 import os
+from pathlib import Path
 import random
 import re
-import queue
+from datetime import datetime, timezone
 from threading import Lock
+import time
 
-app = Flask(__name__, static_folder='static')
+from flask import Flask, jsonify, render_template, request
 
-# Initialize GPT-2
-tokenizer = GPT2Tokenizer.from_pretrained('gpt2')
-model = GPT2LMHeadModel.from_pretrained('gpt2')
+SEED = "Once upon a time..."
+MODEL = "openai-community/gpt2"
+REVISION = "607a30d783dfa663caf39e06633721c8d4cfcd7e"
+INTERVAL = 6
+QUEUE_LIMIT = 8
+DAILY_LIMIT = 600
 
-fallback_text = "Once upon a time..."
 
-# In-memory storage with thread-safe access
-class RiverStorage:
+class GPT2:
     def __init__(self):
-        self.lock = Lock()
-        self.text = fallback_text
-        self.sequence = 0
-        self.new_text = fallback_text
-        self.MAX_LENGTH = 3500
+        self.model = None
 
-    def update(self, full_text, new_text):
-        with self.lock:
-            if len(full_text) > self.MAX_LENGTH:
-                full_text = full_text[-self.MAX_LENGTH:]
-            self.text = full_text
-            self.new_text = new_text
-            self.sequence += 1
-            return {
-                'text': self.text,
-                'sequence': self.sequence,
-                'new_text': self.new_text
-            }
+    def __call__(self, context):
+        import torch
+        from transformers import GPT2LMHeadModel, GPT2TokenizerFast
 
-    def get_current(self):
-        # No lock needed for reads since they're atomic
-        return {
-            'text': self.text,
-            'sequence': self.sequence,
-            'new_text': self.new_text
-        }
+        if self.model is None:
+            torch.set_num_threads(2)
+            source = os.environ.get("GPT_RIVER_MODEL_DIR", MODEL)
+            options = {"local_files_only": True} if source != MODEL else {"revision": REVISION}
+            self.tokenizer = GPT2TokenizerFast.from_pretrained(source, **options)
+            self.tokenizer.truncation_side = "left"
+            self.model = GPT2LMHeadModel.from_pretrained(
+                source, use_safetensors=True, **options
+            ).eval()
+        inputs = self.tokenizer(context, return_tensors="pt", truncation=True, max_length=512)
+        with torch.inference_mode():
+            result = self.model.generate(
+                **inputs, max_new_tokens=30, do_sample=True, temperature=0.7,
+                top_p=0.9, top_k=40, no_repeat_ngram_size=2,
+                pad_token_id=self.tokenizer.eos_token_id,
+            )
+        return self.tokenizer.decode(
+            result[0, inputs.input_ids.shape[1]:], skip_special_tokens=True
+        )
 
-# Global storage instance
-river_storage = RiverStorage()
 
-# Other constants and storage
-user_text = queue.Queue()
-generation_lock = Lock()
-user_lock = Lock()
-is_generating = False
-RATE_LIMIT_SECONDS = 4
-MAX_WORD_LENGTH = 15
-contribution_timestamps = {}
-interval = 4
+def create_app(path, generate=None, commit=None, clock=time.time):
+    app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 1024
+    path = Path(path)
+    generate = GPT2() if generate is None else generate
+    lock = Lock()
+    pages_origin = "https://ronthekiehn.github.io"
+    api_routes = {"/text", "/advance", "/contribute"}
 
-def generate_text():
-    """Background thread that generates text periodically"""
-    global is_generating
-    
-    def sanitize_text(text):
-        text = ''.join(char for char in text if char.isprintable() and (char.isalnum() or char in ' .,!?-'))
-        return text.strip()
-    
-    while True:
-        if generation_lock.acquire(blocking=False):
-            try:
-                start_time = time.time()
-                is_generating = True
-                
-                # Get current text from memory
-                current_data = river_storage.get_current()
-                current_text = current_data['text']
+    def load():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return dict(text=SEED, sequence=0, new_text="", pending=[],
+                        last_attempt=0, day="", attempts=0, last_word=0)
 
-                # Get last 2000 characters as context
-                context = current_text[-2000:].replace('[[', '').replace(']]', '')
-                
-                try:
-                    inputs = tokenizer(context, return_tensors='pt')
-                    outputs = model.generate(
-                        inputs.input_ids,
-                        max_new_tokens=30,
-                        do_sample=True,
-                        temperature=0.7,
-                        top_p=0.9,
-                        top_k=40,
-                        no_repeat_ngram_size=2,
-                        pad_token_id=tokenizer.eos_token_id,
-                        attention_mask=inputs.attention_mask
-                    )
-                    new_text = tokenizer.decode(outputs[0], skip_special_tokens=True)
-                except Exception:
-                    context = fallback_text
-                    inputs = tokenizer(context, return_tensors='pt')
-                    outputs = model.generate(
-                        inputs.input_ids,
-                        max_new_tokens=30,
-                        do_sample=True,
-                        temperature=0.7,
-                        top_p=0.9,
-                        top_k=40,
-                        no_repeat_ngram_size=2,
-                        pad_token_id=tokenizer.eos_token_id,
-                        attention_mask=inputs.attention_mask
-                    )
-                    new_text = tokenizer.decode(outputs[0], skip_special_tokens=True)
+    def save(state):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as output:
+            json.dump(state, output)
+            output.flush()
+            os.fsync(output.fileno())
+        tmp.replace(path)
+        if commit is not None:
+            commit()
 
-                # Only keep the newly generated part
-                if len(context) > 0 and new_text.startswith(context):
-                    new_text = new_text[len(context):]
+    def snapshot(state):
+        return {key: state[key] for key in ("text", "sequence", "new_text")}
 
-                # Sanitize the generated text
-                new_text = sanitize_text(new_text)
-                
-                new_text = new_text.replace('[[', '').replace(']]', '')
-                
-                # Fallback on empty text
-                if not new_text.strip():
-                    print("Empty text generated, falling back...")
-                    context = fallback_text
-                    inputs = tokenizer(context, return_tensors='pt')
-                    outputs = model.generate(
-                        inputs.input_ids,
-                        max_new_tokens=30,
-                        do_sample=True,
-                        temperature=0.7,
-                        top_p=0.9,
-                        top_k=40,
-                        no_repeat_ngram_size=2,
-                        pad_token_id=tokenizer.eos_token_id,
-                        attention_mask=inputs.attention_mask
-                    )
-                    new_text = tokenizer.decode(outputs[0], skip_special_tokens=True)
-                
-                # Only keep the first 80 characters
-                new_text = new_text[:80]
-                
-                # Add user contributions if available
-                user_contributions = []
-                with user_lock:
-                    while not user_text.empty():
-                        user_contributions.append(user_text.get())
-                
-                if user_contributions:
-                    words = new_text.split()
-                    insert_positions = sorted(random.sample(range(len(words)), len(user_contributions)))
-                    for pos, text in zip(insert_positions, user_contributions):
-                        words.insert(pos, text)
-                    
-                    new_text = " ".join(words)
-                
-                elapsed = time.time() - start_time
-                sleep_time = max(0, interval - elapsed)
-                #print(f"Generated text in {elapsed:.2f}s, sleeping for {sleep_time:.2f}s")
-                # Update in-memory storage
-                river_storage.update(current_text + ' ' + new_text, new_text)
-                
-            except Exception as e:
-                print(f"Error generating text: {e}")
-            finally:
-                is_generating = False
-                generation_lock.release()
-        
-        time.sleep(sleep_time)
+    @app.before_request
+    def reject_other_origins():
+        origin = request.headers.get("Origin")
+        if request.path in api_routes and origin and origin not in {
+            pages_origin, request.host_url.rstrip("/")
+        }:
+            return jsonify(message="Origin not allowed"), 403
 
-@app.route('/')
-def index():
-    return render_template('index.html')
+    @app.after_request
+    def api_headers(response):
+        if request.path in api_routes:
+            response.headers["Cache-Control"] = "no-store"
+            response.vary.add("Origin")
+            if request.headers.get("Origin") == pages_origin:
+                response.headers["Access-Control-Allow-Origin"] = pages_origin
+                response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+                response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        return response
 
-@app.route('/text')
-def get_text():
-    return jsonify(river_storage.get_current())
+    @app.route("/")
+    def index():
+        return render_template("index.html")
 
-# Add input validation function
-def validate_word(word):
-    # Check length
-    if not 1 <= len(word) <= MAX_WORD_LENGTH:
-        return False
-        
-    # Blacklist of dangerous characters/sequences
-    dangerous_patterns = [
-        '<', '>', 'script', 'onclick', 'onerror', 'onload',  # XSS prevention
-        'javascript:', 'data:', 'vbscript:',                  # Protocol handlers
-        '\\', '&quot;', '&#', '\\u', '\\x',                  # Escapes and entities
-        'eval(', 'setTimeout', 'setInterval',                 # JS functions
-        'document.', 'window.'                               # DOM access
-    ]
-    
-    word_lower = word.lower()
-    return not any(pattern in word_lower for pattern in dangerous_patterns)
+    @app.get("/text")
+    def get_text():
+        with lock:
+            return jsonify(snapshot(load()))
 
-@app.route('/contribute', methods=['POST'])
-def contribute():
-    global contribution_timestamps, user_text
-    try:
-        # Get client IP
-        client_ip = request.remote_addr
-        
-        # Check rate limit
-        now = time.time()
-        if client_ip in contribution_timestamps:
-            time_since_last = now - contribution_timestamps[client_ip]
-            if time_since_last < RATE_LIMIT_SECONDS:
-                return jsonify({
-                    'success': False, 
-                    'message': f'Please wait {RATE_LIMIT_SECONDS - int(time_since_last)} seconds'
-                })
+    @app.post("/advance")
+    def advance():
+        if not request.is_json:
+            return jsonify(message="Expected JSON"), 415
+        if request.get_json(silent=True) != {}:
+            return jsonify(message="Expected an empty JSON object"), 400
+        if not lock.acquire(blocking=False):
+            return jsonify(message="River is busy"), 429
+        try:
+            state = load()
+            now = clock()
+            day = datetime.fromtimestamp(now, tz=timezone.utc).date().isoformat()
+            if state["day"] != day:
+                state.update(day=day, attempts=0)
+            if state["attempts"] >= DAILY_LIMIT:
+                return jsonify(message="The river has reached its daily generation limit"), 429
+            if now - state["last_attempt"] < INTERVAL:
+                return jsonify(snapshot(state))
+            # Reserve the attempt before inference, including failed or interrupted calls.
+            state.update(last_attempt=now, attempts=state["attempts"] + 1)
+            save(state)
+            context = state["text"][-2000:].replace("[[", "").replace("]]", "")
+            raw = generate(context or SEED)
+            clean = "".join(c for c in raw if c.isascii() and (c.isalnum() or c in " .,!?-"))
+            words = (clean.strip()[:80] or "...").split()
+            for word in state["pending"]:
+                words.insert(random.randrange(len(words) + 1), f"[[{word}]]")
+            delta = " " + " ".join(words)
+            state.update(text=(state["text"] + delta)[-3500:], new_text=delta,
+                         sequence=state["sequence"] + 1, pending=[])
+            save(state)
+            return jsonify(snapshot(state))
+        except Exception:
+            app.logger.exception("River generation or persistence failed")
+            return jsonify(message="The river is temporarily unavailable"), 503
+        finally:
+            lock.release()
 
-        data = request.json
-        word = data.get('word', '').strip()
+    @app.errorhandler(413)
+    def oversized(_error):
+        return jsonify(success=False, message="Request too large"), 413
 
-        # Validate input
-        if not validate_word(word):
-            return jsonify({
-                'success': False,
-                'message': 'Invalid word format'
-            })
-            
-        # Update rate limit timestamp
-        contribution_timestamps[client_ip] = now
+    @app.post("/contribute")
+    def contribute():
+        data = request.get_json(silent=True)
+        word = data.get("word") if isinstance(data, dict) else None
+        if not isinstance(word, str) or not re.fullmatch(r"[A-Za-z0-9'-]{1,15}", word.strip()):
+            return jsonify(success=False, message="Enter one word, up to 15 characters"), 400
+        if not lock.acquire(blocking=False):
+            return jsonify(success=False, message="River is busy. Try again soon"), 429
+        try:
+            state = load()
+            now = clock()
+            if now - state["last_word"] < 4 or len(state["pending"]) >= QUEUE_LIMIT:
+                return jsonify(success=False, message="Please wait for the next river update"), 429
+            state["pending"].append(word.strip())
+            state["last_word"] = now
+            save(state)
+            return jsonify(success=True)
+        except Exception:
+            app.logger.exception("Could not persist contribution")
+            return jsonify(success=False, message="The river is temporarily unavailable"), 503
+        finally:
+            lock.release()
 
-        # Clean up old rate limit entries periodically
-        if len(contribution_timestamps) > 10000:  # Prevent memory growth
-            now = time.time()
-            contribution_timestamps = {
-                ip: timestamp 
-                for ip, timestamp in contribution_timestamps.items() 
-                if now - timestamp < 600  # Keep last 10 minutes
-            }
-            
-        with user_lock:
-            user_text.put(f'[[{word}]]')
-        
-        return jsonify({'success': True})
-        
-    except Exception as e:
-        return jsonify({'success': False, 'message': str(e)})
+    return app
 
-# Global flag to track if thread is already started
-thread_started = False
 
-def start_background_thread():
-    global thread_started
-    if thread_started:
-        print("Background thread already started, skipping...")
-        return
-        
-    thread = threading.Thread(target=generate_text, daemon=True)
-    thread.start()
-    thread_started = True
-    print(f"Background thread started successfully with ID: {thread.ident}")
-
-if "GUNICORN_CMD_ARGS" in os.environ or not os.environ.get('FLASK_DEBUG'):
-    print("Gunicorn master process detected, starting background thread")
-    start_background_thread()
-else:
-    print("Reloader or initialization process detected, not starting background thread")
+app = create_app(os.environ.get("GPT_RIVER_STATE", "instance/river.json"))
