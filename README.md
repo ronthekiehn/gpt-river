@@ -11,7 +11,7 @@ From the repository root with Python 3.12:
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-pip install --index-url https://download.pytorch.org/whl/cpu torch==2.9.1
+pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
 pip install -r requirements.txt
 flask --app app run --no-reload
 ```
