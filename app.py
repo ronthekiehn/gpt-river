@@ -48,13 +48,14 @@ class GPT2:
         )
 
 
-def create_app(path, generate=None, commit=None, clock=time.time):
-    app = Flask(__name__)
+def create_app(path, generate=None, commit=None, clock=time.time, *, read_only=False, reload_state=None):
+    app = Flask(__name__, static_folder=None if read_only else "static")
     app.config["MAX_CONTENT_LENGTH"] = 1024
     path = Path(path)
-    generate = GPT2() if generate is None else generate
+    if not read_only and generate is None:
+        generate = GPT2()
     lock = Lock()
-    api_routes = {"/text", "/advance", "/contribute"}
+    api_routes = {"/text"} if read_only else {"/text", "/advance", "/contribute"}
 
     def load():
         try:
@@ -92,18 +93,25 @@ def create_app(path, generate=None, commit=None, clock=time.time):
             origin = request.headers.get("Origin")
             if origin in PAGES_ORIGINS:
                 response.headers["Access-Control-Allow-Origin"] = origin
-                response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+                response.headers["Access-Control-Allow-Methods"] = (
+                    "GET, OPTIONS" if read_only else "GET, POST, OPTIONS"
+                )
                 response.headers["Access-Control-Allow-Headers"] = "Content-Type"
         return response
-
-    @app.route("/")
-    def index():
-        return render_template("index.html")
 
     @app.get("/text")
     def get_text():
         with lock:
+            if reload_state is not None:
+                reload_state()
             return jsonify(snapshot(load()))
+
+    if read_only:
+        return app
+
+    @app.route("/")
+    def index():
+        return render_template("index.html")
 
     @app.post("/advance")
     def advance():

@@ -63,6 +63,20 @@ class RiverTests(unittest.TestCase):
         self.assertNotIn("Access-Control-Allow-Origin", response.headers)
         self.model.assert_not_called()
 
+    def test_read_only_snapshot_refreshes_and_never_generates(self):
+        refresh = Mock()
+        reader = create_app(self.path, read_only=True, reload_state=refresh).test_client()
+        origin = {"Origin": "https://gptriver.ronkiehn.dev"}
+        empty = reader.get("/text", headers=origin)
+        self.assertEqual(empty.json["sequence"], 0)
+        self.assertEqual(empty.headers["Access-Control-Allow-Origin"], origin["Origin"])
+        self.assertEqual(reader.post("/advance", json={}).status_code, 404)
+        self.assertEqual(reader.post("/contribute", json={"word": "test"}).status_code, 404)
+        self.assertEqual(reader.get("/text", headers={"Origin": "https://other.test"}).status_code, 403)
+        new = self.client.post("/advance", json={}).json
+        self.assertEqual(reader.get("/text", headers=origin).json, new)
+        self.assertEqual(refresh.call_count, 2)
+
     def test_pending_words_and_sequence_survive_worker_replacement(self):
         self.assertEqual(self.client.post("/contribute", json={"word": "pebble"}).status_code, 200)
         self.assertEqual(self.client.post("/contribute", json={"word": "new"}).status_code, 429)
