@@ -19,6 +19,12 @@ class RiverTests(unittest.TestCase):
     def worker(self):
         return create_app(self.path, self.model, self.commit, lambda: self.now).test_client()
 
+    def test_full_batch_survives(self):
+        self.model.return_value = "water " * 13 + "downstream."
+        batch = self.client.post("/advance", json={}).json
+        self.assertEqual(batch["new_text"], " " + self.model.return_value)
+        self.assertTrue(self.client.get("/text").json["text"].endswith(batch["new_text"]))
+
     def test_page_read_does_not_generate(self):
         self.assertIn(b"https://ronkiehn.dev", self.client.get("/").data)
         self.assertEqual(self.client.get("/text").json["sequence"], 0)
