@@ -39,7 +39,7 @@ def smoke():
         longest = max(b - a for a, b in zip(times, times[1:]))
         print(f"{len(times)-1} updates, longest gap {longest:.0f} ms")
         assert longest < 500
-        assert page.locator("#river-status").is_hidden()
+        assert page.locator("#river-status").count() == 0
         browser.close()
 
 
