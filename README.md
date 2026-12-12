@@ -65,4 +65,4 @@ Use [Modal pricing](https://modal.com/pricing) and the workspace's usage view to
 
 After separate production approval, create the production volume with `modal volume create --version 2 gpt-river-state`, unset `GPT_RIVER_MODAL_TEST`, and run `modal deploy modal_app.py`. Check `/text`, one contribution and one advance on that endpoint. Set `API_BASE` in the repository-root `index.html` to that exact HTTPS origin (no trailing slash), then publish through the existing Pages workflow. Verify the actual Pages URL, word highlight, and portfolio link. Leave the fallback in place. For immediate rollback, stop the Modal app with `modal app stop gpt-river` and restore `API_BASE` to the empty string in Pages. Keep the volume if you want to resume the same river later.
 
-Lo-fi beats provided by [Lofi Girl](https://www.youtube.com/watch?v=jfKfPfyJRdk).
+Lo-fi beats provided by [Lofi Girl](https://www.lofigirl.com/).
