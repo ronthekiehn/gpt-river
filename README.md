@@ -34,35 +34,4 @@ The [Modal WSGI wrapper](https://modal.com/docs/reference/modal.wsgi_app) uses o
 
 The single writer atomically replaces a small state file and calls [Volume commit](https://modal.com/docs/guide/volumes) before acknowledging updates. A fresh container mounts the last committed snapshot, including pending words, text, sequence and limits. A killed inference can spend one reserved attempt without adding a segment. A failed commit can leave an ambiguous outcome, so do not automatically retry contributions. Never run two deployments or independent workers against the same state volume. Stop the old app before redeploying against its volume to avoid overlapping writers.
 
-### Approved live smoke test
-
-These commands create Modal resources and can incur charges. Run them only after Ron approves a specific workspace, test window, and budget. Use a workspace you already have access to and a Modal proxy token supplied out of band. Don't put it in the repository.
-
-```sh
-pip install modal==1.7.0
-modal volume create --version 2 gpt-river-smoke-state
-GPT_RIVER_MODAL_TEST=1 modal deploy modal_app.py
-```
-
-Use the HTTPS origin printed by Modal. With the token credentials already in the local shell, verify cold start, save a word, wait for the worker to reach zero in Modal's dashboard, then advance again and verify the queued word survived. Wait for zero once more and check the persisted sequence with `/text`.
-
-```sh
-export RIVER_URL=https://YOUR-SMOKE-URL.modal.run
-river() { curl --fail-with-body -sS -H "Modal-Key: $MODAL_PROXY_KEY" -H "Modal-Secret: $MODAL_PROXY_SECRET" "$@"; }
-river "$RIVER_URL/text"
-river -H 'Content-Type: application/json' -d '{"word":"pebble"}' "$RIVER_URL/contribute"
-# Wait for zero containers in the dashboard before advancing.
-river -H 'Content-Type: application/json' -d '{}' "$RIVER_URL/advance"
-# Wait for zero again, then confirm the same sequence and highlighted marker in the JSON.
-river "$RIVER_URL/text"
-modal app stop gpt-river-smoke
-modal volume delete gpt-river-smoke-state
-```
-
-Use [Modal pricing](https://modal.com/pricing) and the workspace's usage view to compare actual cost against the approved budget. The proxy-auth smoke endpoint deliberately isn't usable from the public Pages JavaScript. Never give browser JavaScript a proxy token.
-
-### Production cutover and rollback
-
-After separate production approval, create the production volume with `modal volume create --version 2 gpt-river-state`, unset `GPT_RIVER_MODAL_TEST`, and run `modal deploy modal_app.py`. Check `/text`, one contribution and one advance on that endpoint. Set `API_BASE` in the repository-root `index.html` to that exact HTTPS origin (no trailing slash), then publish through the existing Pages workflow. Verify the actual Pages URL, word highlight, and portfolio link. Leave the fallback in place. For immediate rollback, stop the Modal app with `modal app stop gpt-river` and restore `API_BASE` to the empty string in Pages. Keep the volume if you want to resume the same river later.
-
 Lo-fi beats provided by [Lofi Girl](https://www.lofigirl.com/).
