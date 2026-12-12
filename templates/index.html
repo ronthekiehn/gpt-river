@@ -577,50 +577,53 @@
         }).join('');
     }
 
-    // Handle user contributions
-    contributeForm.onsubmit = (async (event) => {
+    const contributeBtn = document.getElementById('contribute-btn');
+    let sending = false;
+    let clearMessage;
+
+    function syncSend() {
+        const ready = !sending && !!wordInput.value.trim();
+        contributeBtn.disabled = !ready;
+        contributeBtn.style.visibility = ready ? 'visible' : 'hidden';
+    }
+
+    wordInput.addEventListener('input', syncSend);
+    window.addEventListener('pageshow', syncSend);
+    syncSend();
+
+    contributeForm.addEventListener('submit', async event => {
         event.preventDefault();
         const word = wordInput.value.trim();
-        
-        if (!word) {
-            messageSpan.textContent = 'please enter a word';
-            return;
-        }
-        
-        if (word.split(' ').length > 1) {
-            messageSpan.textContent = 'please only enter one word';
-            setTimeout(() => { messageSpan.textContent = ''; }, 4000);
-            return;
-        }
-        
+        if (sending || !/^[A-Za-z0-9'-]{1,15}$/.test(word)) return;
+        sending = true;
+        wordInput.disabled = true;
+        syncSend();
+        clearTimeout(clearMessage);
+        messageSpan.textContent = '';
         try {
-            wordInput.disabled = true;  // Disable input
-            const result = await api('/contribute', {word});
-
-            if (result.success) {
-                wordInput.value = '';
-                messageSpan.textContent = 'your word is on its way!';
-                setTimeout(() => { 
-                    messageSpan.textContent = ''; 
-                    wordInput.disabled = false;  // Re-enable input
-                }, 4000);
-            } else {
-                messageSpan.textContent = `error: ${result.message}` || 'error adding word';
-                setTimeout(() => { 
-                    messageSpan.textContent = ''; 
-                    wordInput.disabled = false;  // Re-enable input
-                }, 4000);
+            // Only 429 confirms the word was refused. Never resubmit an
+            // ambiguous network failure that could duplicate a contribution.
+            for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                    const result = await api('/contribute', {word});
+                    if (result.success) {
+                        wordInput.value = '';
+                        messageSpan.textContent = 'your word is on its way!';
+                        clearMessage = setTimeout(() => { messageSpan.textContent = ''; }, 4000);
+                    }
+                    break;
+                } catch (error) {
+                    if (error.status !== 429 || attempt === 2) break;
+                    await new Promise(resolve => setTimeout(resolve, 4200));
+                }
             }
-        } catch (error) {
-            console.error('Error:', error);
-            messageSpan.textContent = API_BASE ? error.message : 'the live river is offline';
-            setTimeout(() => { 
-                messageSpan.textContent = ''; 
-                wordInput.disabled = false;  // Re-enable input
-            }, 4000);
+        } finally {
+            sending = false;
+            wordInput.disabled = false;
+            syncSend();
         }
     });
-    
+
     // Start everything
     if (API_BASE) scheduleRiver(0);
     else showUnavailable();
@@ -709,31 +712,6 @@
         }
     });
 
-    const contributeBtn = document.getElementById('contribute-btn');
-
-    wordInput.addEventListener('input', function() {
-        if (this.value.trim()) {
-            contributeBtn.style.visibility = 'visible';
-            contributeBtn.style.opacity = '1';
-        } else {
-            contributeBtn.style.visibility = 'hidden';
-            contributeBtn.style.opacity = '0';
-        }
-    });
-
-    // Keep button visible as long as there's text in the input
-    wordInput.addEventListener('blur', function() {
-        if (this.value.trim()) {
-            contributeBtn.style.visibility = 'visible';
-        }
-    });
-
-    // Clear input and hide button after successful submission
-    contributeForm.addEventListener('submit', function() {
-
-        contributeBtn.style.visibility = 'hidden';
-
-    });
 </script>
 </body>
 </html>
