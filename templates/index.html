@@ -426,10 +426,16 @@
             pending += data.new_text;
         } else {
             // Play the real saved tail while GPT-2 starts. Keep the first screen populated.
-            const story = data.text.slice(-MAX_CHARS);
-            const cut = story.indexOf(' ', Math.max(40, story.length - 320));
-            fullText = cut < 0 ? story : story.slice(0, cut);
-            pending = story.slice(fullText.length);
+            const story = data.text;
+            let cut = Math.min(story.length, Math.max(MAX_CHARS, story.length - 320));
+            // Keep a highlighted contribution intact if it crosses the split.
+            const before = story.slice(0, cut);
+            if (before.endsWith('[') || before.lastIndexOf('[[') > before.lastIndexOf(']]')) {
+                const end = story.indexOf(']]', cut - 1);
+                if (end >= 0) cut = end + 2;
+            }
+            fullText = story.slice(Math.max(0, cut - MAX_CHARS), cut);
+            pending = story.slice(cut);
             updateDisplayedText();
             if (fullText) loader.remove();
         }

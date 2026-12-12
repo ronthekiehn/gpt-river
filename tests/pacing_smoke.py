@@ -13,7 +13,7 @@ def smoke():
         page.add_init_script("""
             window.samples = [];
             window.calls = [];
-            const story = "A little water flows downstream. ".repeat(35);
+            const story = "A little water flows downstream. ".repeat(110);
             let sequence = 0;
             window.fetch = async url => {
                 const advance = url.endsWith('/advance');
@@ -34,6 +34,7 @@ def smoke():
         page.goto(url)
         assert page.locator(".river-loader").is_visible()
         page.locator(".river-loader").wait_for(state="detached")
+        assert page.evaluate("fullText.length === 2050 && pending.length > 0")
         page.wait_for_function("calls.length >= 5", timeout=60000)
         times = page.evaluate("samples.concat(performance.now())")
         longest = max(b - a for a, b in zip(times, times[1:]))
