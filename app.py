@@ -137,7 +137,7 @@ def create_app(path, generate=None, commit=None, clock=time.time, *, read_only=F
             context = state["text"][-2000:].replace("[[", "").replace("]]", "")
             raw = generate(context or SEED)
             clean = "".join(c for c in raw if c.isascii() and (c.isalnum() or c in " .,!?-"))
-            words = (clean.strip()[:80] or "...").split()
+            words = (clean.strip() or "...").split()
             for word in state["pending"]:
                 words.insert(random.randrange(len(words) + 1), f"[[{word}]]")
             delta = " " + " ".join(words)

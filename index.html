@@ -87,6 +87,29 @@
             text-rendering: optimizeLegibility;  /* Better text rendering */
         }
         
+        .river-loader {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: .55rem;
+        }
+        .river-loader i {
+            width: .42rem;
+            height: .42rem;
+            background: #56737B;
+            border-radius: 50%;
+            animation: ripple 1.45s ease-in-out infinite alternate;
+        }
+        @keyframes ripple {
+            from { transform: translateY(-.48rem); opacity: .35; }
+            to { transform: translateY(.48rem); opacity: 1; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .river-loader i { animation: none; }
+        }
+
         .river-container {
             border: 2px solid var(--color-primary);
             position: relative;
@@ -314,6 +337,7 @@
         <div class="river-container" id="river-container">
             <div class="river-top"></div>
             <div class="river-bottom"></div>
+            <div class="river-loader" role="status" aria-label="Loading story"><i style="animation-delay:-0ms"></i><i style="animation-delay:-190ms"></i><i style="animation-delay:-380ms"></i><i style="animation-delay:-570ms"></i><i style="animation-delay:-760ms"></i><i style="animation-delay:-950ms"></i><i style="animation-delay:-1140ms"></i><i style="animation-delay:-1330ms"></i><i style="animation-delay:-1520ms"></i></div>
             <div class="static-content" id="static-content"></div>
         </div>
         <div class="lofi-beats">
@@ -359,18 +383,13 @@
     const messageSpan = document.getElementById('message');
     
     let fullText = "";
-    let isTyping = false;
     let currentSequence = -1;
-    let textQueue = [];
-    let lastUpdateTime = 0;
+    let pending = '';
+    let typingTimer;
+    const REQUEST_INTERVAL = 6400; // Server measures its six seconds from request start.
+    const loader = document.querySelector('.river-loader');
     const MAX_WORD_COLORS = 1000;
     const wordColors = new Map();
-    const UPDATE_INTERVAL = 50;
-    const TYPING_SPEED_MAX = 168;
-    const TYPING_SPEED_MULTIPLIER = 4500;
-    const BATCH_SIZE = 3;
-    
-    // Add a virtual DOM-like text buffer
     let virtualContent = "";
     let updateScheduled = false;
 
@@ -409,12 +428,39 @@
         if (typeof data.text !== 'string' || !Number.isInteger(data.sequence)) {
             throw new Error('Invalid river snapshot');
         }
-        fullText = data.text.slice(-MAX_CHARS);
+        if (data.sequence <= currentSequence) return;
+        if (data.sequence === currentSequence + 1 && currentSequence >= 0) {
+            pending += data.new_text;
+        } else {
+            // Play the real saved tail while GPT-2 starts. Keep the first screen populated.
+            const story = data.text.slice(-MAX_CHARS);
+            const cut = story.indexOf(' ', Math.max(40, story.length - 320));
+            fullText = cut < 0 ? story : story.slice(0, cut);
+            pending = story.slice(fullText.length);
+            updateDisplayedText();
+            if (fullText) loader.remove();
+        }
         currentSequence = data.sequence;
-        updateDisplayedText();
+        if (!typingTimer) typeNext();
     }
 
+    function typeNext() {
+        typingTimer = null;
+        if (!pending || document.hidden) return;
+        // Keep contribution markup atomic and slow gently as the reserve runs low.
+        const part = pending.match(/^\[\[.*?\]\]/)?.[0] || pending[0];
+        pending = pending.slice(part.length);
+        fullText = (fullText + part).slice(-MAX_CHARS);
+        loader.remove();
+        scheduleUpdate();
+        const ms = Math.max(45, Math.min(115, 105 - pending.length * 0.32));
+        typingTimer = setTimeout(typeNext, currentSequence === initialSequence ? 92 : ms);
+    }
+
+    let initialSequence;
+
     function showUnavailable() {
+        loader.remove();
             staticContentElement.innerHTML = "<p style='color: #335368';>. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . <b> gpt river currently down, but you can self-host it <a href='https://github.com/ronthekiehn/gpt-river' target='_blank'>here</a></b> . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .  . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .  . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .  . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . </p>";
     }
 
@@ -431,18 +477,18 @@
         let delay = 6000;
         try {
             if (currentSequence < 0) {
-                setRiverStatus('loading the river…');
-                showSnapshot(await api('/text'));
+                const snapshot = await api('/text');
+                initialSequence = snapshot.sequence;
+                showSnapshot(snapshot);
             }
             if (document.hidden) return;
-            setRiverStatus('waiting for the next words…');
+            const started = performance.now();
             const data = await api('/advance', {});
-            if (data.sequence === currentSequence + 1 && !isTyping && fullText) {
-                currentSequence = data.sequence;
-                animateTyping(data.new_text);
-            } else if (data.sequence !== currentSequence && !isTyping) {
-                showSnapshot(data);
-            }
+            const repeated = data.sequence === currentSequence;
+            showSnapshot(data);
+            // Prefetch while typing, accounting for inference and network time.
+            const remaining = REQUEST_INTERVAL - (performance.now() - started);
+            delay = repeated ? 1200 : Math.max(200, remaining, (pending.length - 170) * 50);
             retryDelay = 6000;
             setRiverStatus('');
         } catch (error) {
@@ -460,20 +506,12 @@
 
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) clearTimeout(pollTimer);
-        else scheduleRiver(0);
+        else {
+            if (!typingTimer) typeNext();
+            scheduleRiver(0);
+        }
     });
 
-    // Process next item in queue if available
-    function processNextInQueue() {
-        if (textQueue.length > 0) {
-            // console.log('Processing next item in queue');
-            const nextText = textQueue.shift();
-            animateTyping(nextText);
-        } else {
-            isTyping = false;
-        }
-    }
-    
     // Efficiently update the displayed text
     function updateDisplayedText() {
         const newContent = formatText(fullText);
@@ -481,59 +519,6 @@
             virtualContent = newContent;
             staticContentElement.innerHTML = newContent;
         }
-    }
-    
-    // More efficient animation with batched updates
-    function animateTyping(text) {
-        if (!text || text.trim() === '') {
-            if (textQueue.length > 0) {
-                processNextInQueue();
-            } else {
-                isTyping = false;
-            }
-            return;
-        }
-        
-        const chars = text.split('');
-        const typingSpeed = Math.max(TYPING_SPEED_MAX, Math.round(TYPING_SPEED_MULTIPLIER / chars.length) * BATCH_SIZE);
-        let index = 0;
-        isTyping = true;
-        
-        function addNextBatch() {
-            const now = performance.now();
-            if (now - lastUpdateTime < UPDATE_INTERVAL) {
-                // Too soon to update, schedule next batch
-                setTimeout(addNextBatch, UPDATE_INTERVAL - (now - lastUpdateTime));
-                return;
-            }
-            
-            let batchCount = 0;
-            while (index < chars.length && batchCount < BATCH_SIZE) {
-                if (chars[index] && chars[index].charCodeAt(0) < 128) {
-                    if (fullText.length >= MAX_CHARS) {
-                        fullText = fullText.substring(BATCH_SIZE);
-                    }
-                    fullText += chars[index];
-                }
-                index++;
-                batchCount++;
-            }
-            
-            lastUpdateTime = now;
-            scheduleUpdate();
-            
-            if (index < chars.length) {
-                setTimeout(addNextBatch, typingSpeed);
-            } else {
-                if (fullText.length > MAX_CHARS) {
-                    fullText = fullText.slice(-MAX_CHARS);
-                    scheduleUpdate();
-                }
-                processNextInQueue();
-            }
-        }
-        
-        addNextBatch();
     }
     
     // Format text with highlighting for user contributions
