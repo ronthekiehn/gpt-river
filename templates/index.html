@@ -72,7 +72,9 @@
 
         .static-content{
             color: #eee;
-            word-break: break-all;
+            /* Each character, including a space at a bend, occupies one cell. */
+            white-space: break-spaces;
+            line-break: anywhere;
             line-height: 1.2;
             transform: translateZ(0);  /* GPU acceleration */
             backface-visibility: hidden;
@@ -381,9 +383,9 @@
     const contributeForm = document.getElementById('contribution-form');
     const messageSpan = document.getElementById('message');
     
-    let fullText = "";
+    let fullText = [];
     let currentSequence = -1;
-    let pending = '';
+    let pending = [];
     let typingTimer;
     const REQUEST_INTERVAL = 6400; // Server measures its six seconds from request start.
     const loader = document.querySelector('.river-loader');
@@ -417,27 +419,27 @@
         return data;
     }
 
+    // Attach the invisible contribution delimiters to the first and last letters.
+    // Slicing the river then advances by exactly one visible character per tick.
+    function riverCharacters(text) {
+        return text.match(/(?:\[\[)?.(?:\]\])?/g) || [];
+    }
+
     function showSnapshot(data) {
         if (typeof data.text !== 'string' || !Number.isInteger(data.sequence)) {
             throw new Error('Invalid river snapshot');
         }
         if (data.sequence <= currentSequence) return;
         if (data.sequence === currentSequence + 1 && currentSequence >= 0) {
-            pending += data.new_text;
+            pending.push(...riverCharacters(data.new_text));
         } else {
             // Play the real saved tail while GPT-2 starts. Keep the first screen populated.
-            const story = data.text;
-            let cut = Math.min(story.length, Math.max(MAX_CHARS, story.length - 320));
-            // Keep a highlighted contribution intact if it crosses the split.
-            const before = story.slice(0, cut);
-            if (before.endsWith('[') || before.lastIndexOf('[[') > before.lastIndexOf(']]')) {
-                const end = story.indexOf(']]', cut - 1);
-                if (end >= 0) cut = end + 2;
-            }
+            const story = riverCharacters(data.text);
+            const cut = Math.min(story.length, Math.max(MAX_CHARS, story.length - 320));
             fullText = story.slice(Math.max(0, cut - MAX_CHARS), cut);
             pending = story.slice(cut);
             updateDisplayedText();
-            if (fullText) loader.remove();
+            if (fullText.length) loader.remove();
         }
         currentSequence = data.sequence;
         if (!typingTimer) typeNext();
@@ -445,11 +447,9 @@
 
     function typeNext() {
         typingTimer = null;
-        if (!pending || document.hidden) return;
-        // Keep contribution markup atomic and slow gently as the reserve runs low.
-        const part = pending.match(/^\[\[.*?\]\]/)?.[0] || pending[0];
-        pending = pending.slice(part.length);
-        fullText = (fullText + part).slice(-MAX_CHARS);
+        if (!pending.length || document.hidden) return;
+        fullText.push(pending.shift());
+        if (fullText.length > MAX_CHARS) fullText.shift();
         loader.remove();
         scheduleUpdate();
         const ms = Math.max(45, Math.min(115, 105 - pending.length * 0.32));
@@ -510,7 +510,7 @@
 
     // Efficiently update the displayed text
     function updateDisplayedText() {
-        const newContent = formatText(fullText);
+        const newContent = formatText(fullText.join(''));
         if (newContent !== virtualContent) {
             virtualContent = newContent;
             staticContentElement.innerHTML = newContent;
@@ -549,8 +549,8 @@
             });
         }
         
-        const words = text.split(/(\[\[.*?\]\]|\s+)/);
-        
+        const words = text.split(/(\s+)/);
+
         if (wordColors.size > MAX_WORD_COLORS) {
             const entries = Array.from(wordColors.entries());
             entries.slice(0, entries.length - MAX_WORD_COLORS).forEach(([key]) => {
@@ -561,9 +561,10 @@
         return words.map(word => {
             if (!word) return '';
             
-            const userContributionMatch = word.match(/\[\[(.*?)\]\]/);
-            if (userContributionMatch) {
-                return `<span class="user-contribution">${encodeHTML(userContributionMatch[1])}</span>`;
+            // A single-word contribution may straddle either edge of the window.
+            if (word.startsWith('[[') || word.endsWith(']]')) {
+                const letters = word.replace('[[', '').replace(']]', '');
+                return `<span class="user-contribution">${encodeHTML(letters)}</span>`;
             }
             if (/^\s+$/.test(word)) {
                 return word;
@@ -661,32 +662,46 @@
     }
 
 
-    // Load the YouTube IFrame API code asynchronously.
-    var tag = document.createElement('script');
-    tag.src = "https://www.youtube.com/iframe_api";
-    var firstScriptTag = document.getElementsByTagName('script')[0];
-    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+    let player;
+    let listening = false;
 
-    var player;
     function onYouTubeIframeAPIReady() {
-        player = new YT.Player('player', {
-        height: '0',
-        width: '0',
-        videoId: 'X4VbdwhkE10', // lofi stream video ID
-        playerVars: {
-            'autoplay': 1,
-            'mute': 1,    // Start muted to allow autoplay
-            'loop': 1,
-            'playlist': 'X4VbdwhkE10'
-        },
-        events: {
-            'onReady': onPlayerReady
-        }
+        new YT.Player('player', {
+            height: '0',
+            width: '0',
+            videoId: 'rFZHOHl-L8A', // Lofi Girl – beats to relax/study to
+            playerVars: {playsinline: 1},
+            events: {
+                onReady(event) {
+                    player = event.target;
+                    if (listening) startMusic();
+                },
+                onError: stopMusic,
+                onAutoplayBlocked: stopMusic,
+                onStateChange(event) {
+                    if (event.data === YT.PlayerState.PLAYING && listening) {
+                        muteButton.innerHTML = unmutedSVG;
+                    } else if (event.data === YT.PlayerState.ENDED) {
+                        stopMusic();
+                    }
+                }
+            }
         });
     }
 
-    function onPlayerReady(event) {
-        // The player auto-plays muted.
+    function startMusic() {
+        player.unMute();
+        if (player.getPlayerState() === YT.PlayerState.PLAYING) {
+            muteButton.innerHTML = unmutedSVG;
+        } else {
+            player.playVideo();
+        }
+    }
+
+    function stopMusic() {
+        listening = false;
+        player?.mute();
+        muteButton.innerHTML = mutedSVG;
     }
 
     // Define the SVG icons as strings for easy swapping.
@@ -697,20 +712,18 @@
     // Get the button element.
     const muteButton = document.getElementById('muteButton');
 
-    // Toggle mute state on button click.
-    muteButton.addEventListener('click', function() {
-        if (player) {
-        if (player.isMuted()) {
-            player.unMute();
-            // Change icon to UNMUTED
-            muteButton.innerHTML = unmutedSVG;
+    muteButton.addEventListener('click', () => {
+        if (listening) {
+            stopMusic();
         } else {
-            player.mute();
-            // Change icon to MUTED
-            muteButton.innerHTML = mutedSVG;
-        }
+            listening = true;
+            if (player) startMusic();
         }
     });
+
+    const tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    document.head.appendChild(tag);
 
 </script>
 </body>
